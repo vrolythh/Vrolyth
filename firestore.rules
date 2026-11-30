@@ -1,0 +1,132 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+    function isSelf(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    function isAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && userDoc().isAdmin == true;
+    }
+    function isMember(serverId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/servers/$(serverId)/members/$(request.auth.uid));
+    }
+    function isOwner(serverId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/servers/$(serverId))
+        && get(/databases/$(database)/documents/servers/$(serverId)).data.ownerId == request.auth.uid;
+    }
+    function isDmMember(dmId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/dms/$(dmId))
+        && request.auth.uid in get(/databases/$(database)/documents/dms/$(dmId)).data.members;
+    }
+
+    match /users/{uid} {
+      allow read: if signedIn();
+      allow create: if isSelf(uid)
+        && request.resource.data.get("isAdmin", false) == false;
+      allow update: if isAdmin()
+        || (isSelf(uid)
+            && request.resource.data.get("isAdmin", false) == resource.data.get("isAdmin", false));
+      allow delete: if isAdmin();
+    }
+
+    match /usernames/{name} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if signedIn()
+        && (resource.data.uid == request.auth.uid || isAdmin());
+    }
+
+    match /servers/{serverId} {
+      // get: needed to open a server by id after invite or membership.
+      // list: kept so old invite-code queries still work (invite codes are visible to signed-in users).
+      allow get, list: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 40;
+      allow update, delete: if isOwner(serverId) || isAdmin();
+
+      match /members/{memberId} {
+        allow read: if isMember(serverId) || isSelf(memberId);
+        allow create: if isSelf(memberId) || isOwner(serverId) || isAdmin();
+        allow update, delete: if isOwner(serverId) || isAdmin() || isSelf(memberId);
+      }
+
+      match /channels/{channelId} {
+        allow read: if isMember(serverId);
+        allow create, update: if isMember(serverId);
+        allow delete: if isOwner(serverId) || isAdmin();
+      }
+    }
+
+    match /invites/{code} {
+      allow read: if signedIn();
+      allow create, update: if signedIn()
+        && request.resource.data.serverId is string
+        && isOwner(request.resource.data.serverId);
+      allow delete: if signedIn()
+        && resource.data.serverId is string
+        && isOwner(resource.data.serverId);
+    }
+
+    match /messages/{id} {
+      allow read: if signedIn() && (
+        (resource.data.keys().hasAny(["serverId"]) && isMember(resource.data.serverId))
+        || (resource.data.keys().hasAny(["dmId"]) && isDmMember(resource.data.dmId))
+      );
+      allow create: if signedIn()
+        && request.resource.data.authorId == request.auth.uid
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() < 4000
+        && (
+          (request.resource.data.keys().hasAll(["channelId", "serverId"]) && isMember(request.resource.data.serverId))
+          || (request.resource.data.keys().hasAny(["dmId"]) && isDmMember(request.resource.data.dmId))
+        );
+      allow update: if false;
+      allow delete: if signedIn() && (resource.data.authorId == request.auth.uid || isAdmin());
+    }
+
+    match /dms/{dmId} {
+      allow read: if signedIn() && request.auth.uid in resource.data.members;
+      allow create, update: if signedIn() && request.auth.uid in request.resource.data.members
+        && request.resource.data.members.size() == 2;
+      allow delete: if false;
+    }
+
+    match /friendships/{id} {
+      allow read: if signedIn() && request.auth.uid in resource.data.members;
+      allow create, update: if signedIn() && request.auth.uid in request.resource.data.members;
+      allow delete: if signedIn() && request.auth.uid in resource.data.members;
+    }
+
+    match /friendRequests/{id} {
+      allow read: if signedIn() && (resource.data.from == request.auth.uid || resource.data.to == request.auth.uid);
+      allow create: if signedIn() && request.resource.data.from == request.auth.uid;
+      allow update: if signedIn() && (resource.data.to == request.auth.uid || resource.data.from == request.auth.uid);
+      allow delete: if signedIn() && (resource.data.from == request.auth.uid || isAdmin());
+    }
+
+    match /callRooms/{roomId} {
+      allow read, write: if signedIn();
+    }
+
+    match /callSignals/{roomId}/signals/{id} {
+      allow read: if signedIn() && resource.data.to == request.auth.uid;
+      allow create: if signedIn() && request.resource.data.from == request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}
