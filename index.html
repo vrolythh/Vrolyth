@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="pl" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Vrolyth</title>
+  <link rel="icon" href="assets/photo1.png" />
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@380;560;680&family=Fraunces:opsz,wght@9..144,560&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <div id="boot"><p>Vrolyth się budzi…</p></div>
+  <div id="auth-screen" class="screen hidden">
+    <div class="auth-shell">
+      <div class="auth-brand">
+        <img src="assets/photo1.png" alt="Vrolyth" width="64" height="64" style="border-radius:18px" />
+        <h1>Vrolyth</h1>
+        <p class="tagline">Czat jak Telegram, serwery jak Discord, spokój jak Signal.</p>
+      </div>
+      <div class="auth-card">
+        <div class="tabs">
+          <button type="button" class="tab active" data-tab="login">Logowanie</button>
+          <button type="button" class="tab" data-tab="register">Rejestracja</button>
+        </div>
+        <form id="form-login" class="auth-form">
+          <label>Email<input type="email" id="login-email" required /></label>
+          <label>Hasło<input type="password" id="login-password" required minlength="8" /></label>
+          <p class="form-error" id="login-error"></p>
+          <button type="submit" class="btn primary full">Wejdź</button>
+        </form>
+        <form id="form-register" class="auth-form hidden">
+          <label>Nick<input type="text" id="reg-username" required minlength="3" maxlength="20" /></label>
+          <label>Email<input type="email" id="reg-email" required /></label>
+          <label>Hasło (min. 8)<input type="password" id="reg-password" required minlength="8" /></label>
+          <p class="form-error" id="reg-error"></p>
+          <button type="submit" class="btn primary full">Utwórz konto</button>
+        </form>
+        <div class="divider"><span>albo</span></div>
+        <button type="button" id="btn-google" class="btn ghost full">Kontynuuj z Google</button>
+      </div>
+    </div>
+  </div>
+  <div id="username-gate" class="screen hidden">
+    <div class="auth-card narrow">
+      <h2>Wybierz nick</h2>
+      <label>Nazwa<input id="gate-username" minlength="3" maxlength="20" /></label>
+      <p class="form-error" id="gate-error"></p>
+      <button type="button" id="btn-save-username" class="btn primary full">Zapisz</button>
+    </div>
+  </div>
+  <div id="app" class="screen hidden">
+    <aside class="server-rail">
+      <button type="button" class="server-btn home active" id="btn-home">V</button>
+      <div id="server-list" class="server-list"></div>
+      <button type="button" class="server-btn add" id="btn-add-server">+</button>
+    </aside>
+    <aside class="side-panel">
+      <div class="side-head">
+        <strong id="side-title">Dom</strong>
+        <div>
+          <button type="button" class="icon-btn" id="btn-theme">◐</button>
+          <button type="button" class="icon-btn" id="btn-settings">⚙</button>
+        </div>
+      </div>
+      <div id="side-body" class="side-body"></div>
+      <div class="user-bar" id="user-bar"></div>
+    </aside>
+    <main class="main">
+      <header class="main-head">
+        <div>
+          <h2 id="channel-title">Witaj</h2>
+          <p class="muted" id="channel-sub"></p>
+        </div>
+        <div class="main-actions" id="main-actions"></div>
+      </header>
+      <div class="messages" id="messages"></div>
+      <form class="composer" id="composer" hidden>
+        <button type="button" class="icon-btn" id="btn-tts-toggle">TTS</button>
+        <textarea id="message-input" rows="1" placeholder="Napisz wiadomość…"></textarea>
+        <button type="submit" class="btn primary">Wyślij</button>
+      </form>
+      <div class="voice-panel hidden" id="voice-panel">
+        <div class="voice-grid" id="voice-grid"></div>
+        <div class="voice-controls">
+          <button type="button" class="btn" id="btn-mute">Mikrofon</button>
+          <button type="button" class="btn danger" id="btn-leave-call">Zakończ</button>
+        </div>
+      </div>
+    </main>
+    <aside class="members-panel hidden" id="members-panel">
+      <div class="side-head"><strong>Członkowie</strong></div>
+      <div id="members-list" class="side-body"></div>
+    </aside>
+  </div>
+  <div id="modal-root" class="modal-root hidden">
+    <div class="modal">
+      <div class="modal-head"><h3 id="modal-title"></h3><button type="button" class="icon-btn" id="modal-close">✕</button></div>
+      <div class="modal-body" id="modal-body"></div>
+    </div>
+  </div>
+  <div id="toast" class="toast hidden"></div>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-storage-compat.js"></script>
+  <script src="js/firebase-config.js"></script>
+  <script src="js/utils.js"></script>
+  <script src="js/auth.js"></script>
+  <script src="js/voice.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
