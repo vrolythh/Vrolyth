@@ -26,7 +26,14 @@ const ICONS = {
   check: "M5 12l5 5 9-10",
   door: "M4 20h16M7 20V5a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v15M10 10h.01",
   message: "M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9l-4 3v-3H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z",
+  screen: "M3 5h18v12H3zM8 21h8M12 17v4",
+  screenOff: "M3 5h18v12H3zM8 21h8M12 17v4M4 4l16 16",
+  more: "M12 7a1 1 0 1 0 0-2 1 1 0 0 0 0 2zM12 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2zM12 19a1 1 0 1 0 0-2 1 1 0 0 0 0 2z",
+  edit: "M4 20h4l10-10-4-4L4 16v4zM14 6l4 4",
+  trash: "M5 7h14M10 7V5h4v2M8 7v12a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V7",
+  image: "M4 6h16v12H4zM8 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM4 16l5-5 3 3 3-3 5 5",
 };
+
 
 function svgIcon(name, size = 18) {
   const path = ICONS[name];
@@ -295,4 +302,17 @@ function googleMark() {
     <path fill="#EA4335" d="M9 7.24v3.51h4.86c-.21 1.13-1.6 3.32-4.86 3.32A5.35 5.35 0 1 1 9 3.64c1.53 0 2.55.65 3.13 1.22l2.14-2.06C12.96 1.4 11.15.5 9 .5 4.32.5.5 4.32.5 9S4.32 17.5 9 17.5c5.06 0 8.4-3.56 8.4-8.56 0-.57-.06-1.01-.14-1.45H9z"/>
     <path fill="#4285F4" d="M9 7.24v3.51h4.86c-.21 1.13-1.6 3.32-4.86 3.32a5.35 5.35 0 0 1-5.14-3.74H1.3v3.41A8.99 8.99 0 0 0 9 17.5c5.06 0 8.4-3.56 8.4-8.56 0-.57-.06-1.01-.14-1.45H9z" opacity="0"/>
   </svg>`;
+}
+
+function firestoreError(err, fallback = "Coś poszło nie tak.") {
+  const code = err && (err.code || err.name) || "";
+  const base = friendlyError(err, fallback);
+  if (!code) return base;
+  if (code === "failed-precondition") {
+    return `${base} Uruchom brakujący indeks Firestore albo odśwież stronę. (${code})`;
+  }
+  if (code === "permission-denied") {
+    return `${base} (${code})`;
+  }
+  return `${base} (${code})`;
 }

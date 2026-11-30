@@ -119,9 +119,14 @@
         <div class="voice-grid" id="voice-grid"></div>
         <div class="voice-controls">
           <button type="button" class="btn" id="btn-mute">Mikrofon</button>
+          <button type="button" class="btn hidden" id="btn-share">Udostępnij ekran</button>
           <button type="button" class="btn danger" id="btn-leave-call">Zakończ</button>
         </div>
       </div>
+    <div id="share-stage" class="share-stage hidden">
+      <video id="share-video" autoplay playsinline></video>
+      <button type="button" class="btn" id="btn-share-close">Zamknij</button>
+    </div>
     </main>
     <div id="members-backdrop" class="backdrop" hidden></div>
     <aside class="members-panel hidden" id="members-panel" aria-label="Członkowie">
@@ -148,10 +153,10 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-  <script src="js/firebase-config.js?v=4"></script>
-  <script src="js/utils.js?v=4"></script>
-  <script src="js/auth.js?v=4"></script>
-  <script src="js/voice.js?v=4"></script>
-  <script src="js/app.js?v=4"></script>
+  <script src="js/firebase-config.js?v=5"></script>
+  <script src="js/utils.js?v=5"></script>
+  <script src="js/auth.js?v=5"></script>
+  <script src="js/voice.js?v=5"></script>
+  <script src="js/app.js?v=5"></script>
 </body>
 </html>

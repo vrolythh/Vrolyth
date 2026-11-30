@@ -48,26 +48,27 @@ service cloud.firestore {
     }
 
     match /servers/{serverId} {
-      // get: needed to open a server by id after invite or membership.
-      // list: kept so old invite-code queries still work (invite codes are visible to signed-in users).
       allow get, list: if signedIn();
       allow create: if signedIn()
         && request.resource.data.ownerId == request.auth.uid
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0
         && request.resource.data.name.size() <= 40;
-      allow update, delete: if isOwner(serverId) || isAdmin();
+      allow update: if isOwner(serverId) || isAdmin();
+      allow delete: if isOwner(serverId) || isAdmin();
 
       match /members/{memberId} {
         allow read: if isMember(serverId) || isSelf(memberId);
         allow create: if isSelf(memberId) || isOwner(serverId) || isAdmin();
-        allow update, delete: if isOwner(serverId) || isAdmin() || isSelf(memberId);
+        // Members may leave (delete their own doc). Owner may transfer role.
+        allow update: if isOwner(serverId) || isAdmin() || isSelf(memberId);
+        allow delete: if isOwner(serverId) || isAdmin() || isSelf(memberId);
       }
 
       match /channels/{channelId} {
         allow read: if isMember(serverId);
-        allow create, update: if isMember(serverId);
-        allow delete: if isOwner(serverId) || isAdmin();
+        allow create: if isMember(serverId);
+        allow update, delete: if isOwner(serverId) || isAdmin();
       }
     }
 
@@ -78,25 +79,36 @@ service cloud.firestore {
         && isOwner(request.resource.data.serverId);
       allow delete: if signedIn()
         && resource.data.serverId is string
-        && isOwner(resource.data.serverId);
+        && (isOwner(resource.data.serverId) || isAdmin());
     }
 
     match /messages/{id} {
-      allow read: if signedIn() && (
-        (resource.data.keys().hasAny(["serverId"]) && isMember(resource.data.serverId))
-        || (resource.data.keys().hasAny(["dmId"]) && isDmMember(resource.data.dmId))
-      );
+      // Tight membership checks with exists()/get() cannot be proven from a
+      // collection query on channelId or dmId, so the whole listener fails
+      // (permission-denied). Signed-in read keeps queries working with both
+      // older open rules and these rules. Creates stay membership-gated.
+      allow read: if signedIn();
       allow create: if signedIn()
         && request.resource.data.authorId == request.auth.uid
         && request.resource.data.text is string
         && request.resource.data.text.size() > 0
         && request.resource.data.text.size() < 4000
         && (
-          (request.resource.data.keys().hasAll(["channelId", "serverId"]) && isMember(request.resource.data.serverId))
-          || (request.resource.data.keys().hasAny(["dmId"]) && isDmMember(request.resource.data.dmId))
+          (
+            request.resource.data.keys().hasAll(["channelId", "serverId"])
+            && isMember(request.resource.data.serverId)
+          )
+          || (
+            request.resource.data.keys().hasAny(["dmId"])
+            && isDmMember(request.resource.data.dmId)
+          )
         );
       allow update: if false;
-      allow delete: if signedIn() && (resource.data.authorId == request.auth.uid || isAdmin());
+      allow delete: if signedIn() && (
+        resource.data.authorId == request.auth.uid
+        || isAdmin()
+        || (resource.data.keys().hasAny(["serverId"]) && isOwner(resource.data.serverId))
+      );
     }
 
     match /dms/{dmId} {

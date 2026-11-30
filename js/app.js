@@ -14,6 +14,9 @@
     unsubMsg: null,
     unsubCh: null,
     cache: {},
+    paintIds: [],
+    paintKey: null,
+    liveMsgs: [],
   };
 
   const show = (id) => ["boot", "auth-screen", "username-gate", "app"].forEach((x) => {
@@ -64,9 +67,9 @@
     }
   }
 
-  async function getProfile(uid) {
+  async function getProfile(uid, force = false) {
     if (!uid) return null;
-    if (state.cache[uid]) return state.cache[uid];
+    if (!force && state.cache[uid]) return state.cache[uid];
     try {
       const snap = await db.collection("users").doc(uid).get();
       if (!snap.exists) {
@@ -85,10 +88,12 @@
     const p = Auth.profile();
     const el = $("#user-bar");
     if (!el) return;
-    el.innerHTML = `<img src="${escapeHtml(avatarUrl(p))}" alt=""/>
-      <div class="meta"><div>${escapeHtml(p?.username || "")}</div>
-      <div class="muted" style="font-size:.75rem">${escapeHtml(p?.email || "")}</div></div>
+    el.innerHTML = `<button type="button" class="user-chip" id="btn-self-profile" title="Twój profil">
+        <img src="${escapeHtml(avatarUrl(p))}" alt=""/>
+        <div class="meta"><div>${escapeHtml(p?.username || "")}</div></div>
+      </button>
       <button type="button" class="icon-btn" id="btn-logout" title="Wyloguj" aria-label="Wyloguj">${svgIcon("logout")}</button>`;
+    $("#btn-self-profile").onclick = () => openProfile(auth.currentUser?.uid, true);
     $("#btn-logout").onclick = () => auth.signOut();
   }
 
@@ -155,65 +160,157 @@
     if (state.unsubCh) { try { state.unsubCh(); } catch (_) {} state.unsubCh = null; }
   }
 
-  function paintMsgs(docs) {
-    const me = auth.currentUser?.uid;
+  function resetPaint() {
+    state.paintIds = [];
+    state.paintKey = null;
+    state.liveMsgs = [];
+  }
+
+  function bindMessageClicks() {
     const box = $("#messages");
-    if (!box) return;
-    if (!docs.length) {
-      box.innerHTML = emptyState("Brak wiadomości", "Napisz pierwszą.");
-      return;
-    }
-    let html = "";
-    let prev = null;
-    let lastDay = "";
-    docs.forEach((m) => {
-      const day = dayKey(m.createdAt);
-      if (day && day !== lastDay) {
-        html += `<div class="day-sep">${escapeHtml(dayLabel(m.createdAt))}</div>`;
-        lastDay = day;
-        prev = null;
+    if (!box || box._bound) return;
+    box._bound = true;
+    box.addEventListener("click", (e) => {
+      const tts = e.target.closest(".btn-tts");
+      if (tts) {
+        const m = (state.liveMsgs || []).find((x) => x.id === tts.dataset.mid);
+        if (m?.text) speak(m.text);
+        return;
       }
-      const grouped = !!(prev && prev.authorId === m.authorId && tsMs(m.createdAt) - tsMs(prev.createdAt) < 5 * 60 * 1000);
-      const a = state.cache[m.authorId];
-      const mine = m.authorId === me;
-      html += `<article class="msg ${mine ? "me" : ""} ${grouped ? "grouped" : ""}" data-mid="${escapeHtml(m.id)}">
-        <div class="msg-meta"><img src="${escapeHtml(avatarUrl(a))}" alt=""/><strong>${escapeHtml(a?.username || "…")}</strong><span>${escapeHtml(timeFmt(m.createdAt))}</span></div>
+      const prof = e.target.closest("[data-profile]");
+      if (prof) openProfile(prof.dataset.profile);
+    });
+  }
+
+  function msgArticle(m, grouped) {
+    const me = auth.currentUser?.uid;
+    const a = state.cache[m.authorId];
+    const mine = m.authorId === me;
+    const pending = m.pending ? " pending" : "";
+    return `<article class="msg ${mine ? "me" : ""} ${grouped ? "grouped" : ""}${pending}" data-mid="${escapeHtml(m.id)}">
+        <div class="msg-meta">
+          <button type="button" class="avatar-btn" data-profile="${escapeHtml(m.authorId || "")}">
+            <img src="${escapeHtml(avatarUrl(a))}" alt=""/>
+          </button>
+          <strong data-profile="${escapeHtml(m.authorId || "")}">${escapeHtml(a?.username || "…")}</strong>
+          <span>${escapeHtml(timeFmt(m.createdAt))}</span>
+        </div>
         <div class="msg-body">${escapeHtml(m.text || "")}</div>
         <button type="button" class="icon-btn btn-tts" data-mid="${escapeHtml(m.id)}" title="Czytaj" aria-label="Czytaj">${svgIcon("speaker", 14)}</button>
       </article>`;
-      prev = m;
-    });
-    box.innerHTML = html;
-    const byId = Object.fromEntries(docs.map((d) => [d.id, d]));
-    $$(".btn-tts", box).forEach((b) => {
-      b.onclick = () => { const m = byId[b.dataset.mid]; if (m?.text) speak(m.text); };
-    });
-    box.scrollTop = box.scrollHeight;
   }
 
-  function listen(q) {
+  function paintMsgs(docs, key) {
+    const box = $("#messages");
+    if (!box) return;
+    bindMessageClicks();
+    state.liveMsgs = docs;
+    if (!docs.length) {
+      box.innerHTML = emptyState("Brak wiadomości", "Napisz pierwszą.");
+      state.paintIds = [];
+      state.paintKey = key;
+      return;
+    }
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 96;
+    const newIds = docs.map((d) => d.id);
+    const prev = state.paintIds || [];
+    const samePrefix = state.paintKey === key && prev.length && newIds.length >= prev.length
+      && prev.every((id, i) => newIds[i] === id)
+      && box.querySelector(".msg") && !box.querySelector(".empty");
+
+    if (samePrefix && newIds.length === prev.length) {
+      return;
+    }
+
+    if (samePrefix) {
+      const added = docs.slice(prev.length);
+      let last = docs[prev.length - 1];
+      let lastDay = dayKey(last?.createdAt);
+      added.forEach((m) => {
+        const day = dayKey(m.createdAt);
+        if (day && day !== lastDay) {
+          box.insertAdjacentHTML("beforeend", `<div class="day-sep">${escapeHtml(dayLabel(m.createdAt))}</div>`);
+          lastDay = day;
+          last = null;
+        }
+        const grouped = !!(last && last.authorId === m.authorId && tsMs(m.createdAt) - tsMs(last.createdAt) < 5 * 60 * 1000);
+        box.insertAdjacentHTML("beforeend", msgArticle(m, grouped));
+        last = m;
+      });
+    } else {
+      let html = "";
+      let prevMsg = null;
+      let lastDay = "";
+      const cap = docs.length > 250 ? docs.slice(-200) : docs;
+      cap.forEach((m) => {
+        const day = dayKey(m.createdAt);
+        if (day && day !== lastDay) {
+          html += `<div class="day-sep">${escapeHtml(dayLabel(m.createdAt))}</div>`;
+          lastDay = day;
+          prevMsg = null;
+        }
+        const grouped = !!(prevMsg && prevMsg.authorId === m.authorId && tsMs(m.createdAt) - tsMs(prevMsg.createdAt) < 5 * 60 * 1000);
+        html += msgArticle(m, grouped);
+        prevMsg = m;
+      });
+      box.innerHTML = html;
+    }
+    state.paintIds = newIds;
+    state.paintKey = key;
+    if (atBottom || samePrefix || !prev.length) box.scrollTop = box.scrollHeight;
+  }
+
+  function mergeLocal(docs, key) {
+    const locals = (state.pendingMsgs || []).filter((m) => m.paintKey === key);
+    if (!locals.length) return docs;
+    const texts = new Set(docs.filter((d) => d.authorId === auth.currentUser?.uid).map((d) => d.text));
+    state.pendingMsgs = (state.pendingMsgs || []).filter((m) => m.paintKey !== key || !texts.has(m.text));
+    const still = (state.pendingMsgs || []).filter((m) => m.paintKey === key);
+    return docs.concat(still);
+  }
+
+  function listenMessages(field, id) {
     stopMsg();
-    state.unsubMsg = q.onSnapshot(async (snap) => {
+    resetPaint();
+    state.pendingMsgs = (state.pendingMsgs || []).filter((m) => m.paintKey === field + ":" + id);
+    const key = field + ":" + id;
+    const apply = async (snap) => {
       const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      await Promise.all([...new Set(docs.map((d) => d.authorId).filter(Boolean))].map(getProfile));
-      paintMsgs(docs);
-    }, (err) => {
+      docs.sort((a, b) => tsMs(a.createdAt) - tsMs(b.createdAt) || String(a.id).localeCompare(String(b.id)));
+      const trimmed = docs.length > 200 ? docs.slice(-200) : docs;
+      await Promise.all([...new Set(trimmed.map((d) => d.authorId).filter(Boolean))].map((u) => getProfile(u)));
+      paintMsgs(mergeLocal(trimmed, key), key);
+    };
+    const onErr = (err) => {
       console.error(err);
-      toast(friendlyError(err, "Nie udało się wczytać wiadomości."));
-    });
+      toast(firestoreError(err, "Nie udało się wczytać wiadomości."));
+    };
+    // Single-field query (auto-indexed). No orderBy, so no composite index is required.
+    const q = db.collection("messages").where(field, "==", id).limit(300);
+    state.unsubMsg = q.onSnapshot(apply, onErr);
   }
 
   function sideServer(server) {
     if (!server) return;
+    const me = auth.currentUser?.uid;
+    const owner = server.ownerId === me;
     $("#side-title").textContent = server.name;
-    const item = (c) => `<button class="nav-item ${state.channelId === c.id ? "active" : ""}" data-ch="${c.id}">${c.type === "voice" ? svgIcon("headset") : svgIcon("hash")}<span>${escapeHtml(c.name || "")}</span></button>`;
+    const item = (c) => `<div class="chan-row">
+        <button class="nav-item ${state.channelId === c.id ? "active" : ""}" data-ch="${c.id}">${c.type === "voice" ? svgIcon("headset") : svgIcon("hash")}<span>${escapeHtml(c.name || "")}</span></button>
+        ${owner ? `<button type="button" class="icon-btn tiny" data-chedit="${c.id}" title="Kanał">${svgIcon("edit")}</button>` : ""}
+      </div>`;
     $("#side-body").innerHTML = `<div class="nav-section">Kanały</div>${state.channels.map(item).join("") || `<div class="muted" style="padding:.6rem">Brak kanałów</div>`}
+      <div class="nav-section">Serwer</div>
       <button class="nav-item" id="btn-invite">${svgIcon("copy")}<span>Kopiuj zaproszenie</span></button>
-      <button class="nav-item" id="btn-new-ch">${svgIcon("plus")}<span>Nowy kanał</span></button>`;
+      ${owner ? `<button class="nav-item" id="btn-new-ch">${svgIcon("plus")}<span>Nowy kanał</span></button>
+      <button class="nav-item" id="btn-rename-srv">${svgIcon("edit")}<span>Zmień nazwę</span></button>
+      <button class="nav-item danger-item" id="btn-del-srv">${svgIcon("trash")}<span>Usuń serwer</span></button>` : ""}
+      <button class="nav-item danger-item" id="btn-leave-srv">${svgIcon("logout")}<span>Opuść serwer</span></button>`;
     $$("[data-ch]").forEach((b) => (b.onclick = () => openChannel(b.dataset.ch)));
+    $$("[data-chedit]").forEach((b) => (b.onclick = (ev) => { ev.stopPropagation(); editChannel(server, b.dataset.chedit); }));
     $("#btn-invite").onclick = async () => {
       try {
-        if (server.ownerId === auth.currentUser.uid && server.inviteCode) {
+        if (owner && server.inviteCode) {
           await db.collection("invites").doc(server.inviteCode).set({ serverId: server.id }, { merge: true });
         }
       } catch (_) {}
@@ -221,7 +318,8 @@
       try { await navigator.clipboard.writeText(link); toast("Skopiowano zaproszenie"); }
       catch { toast(server.inviteCode || "Brak kodu"); }
     };
-    $("#btn-new-ch").onclick = () => {
+    const newCh = $("#btn-new-ch");
+    if (newCh) newCh.onclick = () => {
       openModal("Nowy kanał", `<label>Nazwa<input id="ch-name" maxlength="40"/></label>
         <label>Typ<select id="ch-type"><option value="text">Tekstowy</option><option value="voice">Głosowy</option></select></label>
         <button class="btn primary" id="do-ch">Utwórz</button>`);
@@ -230,9 +328,159 @@
         try {
           await db.collection("servers").doc(server.id).collection("channels").add({ name, type: $("#ch-type").value });
           closeModal();
-        } catch (e) { toast(friendlyError(e, "Nie udało się utworzyć kanału.")); }
+        } catch (e) { toast(firestoreError(e, "Nie udało się utworzyć kanału.")); }
       };
     };
+    const rn = $("#btn-rename-srv");
+    if (rn) rn.onclick = () => renameServer(server);
+    const ds = $("#btn-del-srv");
+    if (ds) ds.onclick = () => confirmDeleteServer(server);
+    $("#btn-leave-srv").onclick = () => leaveServer(server);
+  }
+
+  function editChannel(server, channelId) {
+    const ch = state.channels.find((c) => c.id === channelId);
+    if (!ch) return;
+    openModal("Kanał", `<label>Nazwa<input id="ch-ren" maxlength="40" value="${escapeHtml(ch.name || "")}"/></label>
+      <div class="btn-row">
+        <button class="btn primary" id="do-ch-ren">Zapisz</button>
+        <button class="btn danger" id="do-ch-del">Usuń kanał</button>
+      </div>`);
+    $("#do-ch-ren").onclick = async () => {
+      const name = $("#ch-ren").value.trim();
+      if (!name) return;
+      try {
+        await db.collection("servers").doc(server.id).collection("channels").doc(channelId).update({ name });
+        closeModal();
+        toast("Zapisano nazwę kanału");
+      } catch (e) { toast(firestoreError(e, "Nie udało się zmienić nazwy kanału.")); }
+    };
+    $("#do-ch-del").onclick = async () => {
+      if (!confirm("Usunąć kanał „" + (ch.name || "") + "”?")) return;
+      try {
+        await db.collection("servers").doc(server.id).collection("channels").doc(channelId).delete();
+        if (state.channelId === channelId) { state.channelId = null; stopMsg(); $("#composer").hidden = true; }
+        closeModal();
+        toast("Usunięto kanał");
+      } catch (e) { toast(firestoreError(e, "Nie udało się usunąć kanału.")); }
+    };
+  }
+
+  function renameServer(server) {
+    openModal("Nazwa serwera", `<label>Nazwa<input id="srv-ren" maxlength="40" value="${escapeHtml(server.name || "")}"/></label>
+      <button class="btn primary" id="do-srv-ren">Zapisz</button>`);
+    $("#do-srv-ren").onclick = async () => {
+      const name = $("#srv-ren").value.trim();
+      if (!name) return;
+      try {
+        await db.collection("servers").doc(server.id).update({ name });
+        const s = state.servers.find((x) => x.id === server.id);
+        if (s) s.name = name;
+        renderRail();
+        sideServer(s || { ...server, name });
+        closeModal();
+        toast("Zapisano nazwę");
+      } catch (e) { toast(firestoreError(e, "Nie udało się zmienić nazwy.")); }
+    };
+  }
+
+  async function deleteQueryInBatches(query) {
+    for (let i = 0; i < 25; i++) {
+      const snap = await query.limit(200).get();
+      if (snap.empty) return;
+      const batch = db.batch();
+      snap.docs.forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+      if (snap.size < 200) return;
+    }
+  }
+
+  async function deleteServer(server) {
+    const ref = db.collection("servers").doc(server.id);
+    try {
+      const [chs, mems] = await Promise.all([
+        ref.collection("channels").get(),
+        ref.collection("members").get(),
+      ]);
+      for (const d of chs.docs) { try { await d.ref.delete(); } catch (_) {} }
+      try { await deleteQueryInBatches(db.collection("messages").where("serverId", "==", server.id)); } catch (e) { console.warn(e); }
+      if (server.inviteCode) { try { await db.collection("invites").doc(server.inviteCode).delete(); } catch (_) {} }
+      for (const d of mems.docs) {
+        try {
+          await db.collection("users").doc(d.id).set({ serverIds: firebase.firestore.FieldValue.arrayRemove(server.id) }, { merge: true });
+        } catch (_) {}
+        try { await d.ref.delete(); } catch (_) {}
+      }
+      await ref.delete();
+      state.servers = state.servers.filter((s) => s.id !== server.id);
+      if (Auth.profile()?.serverIds) {
+        Auth.profile().serverIds = Auth.profile().serverIds.filter((id) => id !== server.id);
+      }
+      toast("Serwer usunięty");
+      goHome();
+      renderRail();
+    } catch (e) {
+      toast(firestoreError(e, "Nie udało się usunąć serwera."));
+    }
+  }
+
+  function confirmDeleteServer(server) {
+    openModal("Usuń serwer", `<p>Na pewno usunąć <strong>${escapeHtml(server.name || "")}</strong>? Tej operacji nie można cofnąć.</p>
+      <div class="btn-row"><button class="btn danger" id="do-del-srv">Usuń</button><button class="btn" id="cancel-del">Anuluj</button></div>`);
+    $("#do-del-srv").onclick = async () => { closeModal(); await deleteServer(server); };
+    $("#cancel-del").onclick = closeModal;
+  }
+
+  async function leaveServer(server) {
+    const me = auth.currentUser.uid;
+    const others = (state.members || []).filter((m) => m.id !== me);
+    if (server.ownerId === me) {
+      if (!others.length) {
+        openModal("Opuść serwer", `<p>Jesteś jedynym członkiem. Opuśczenie serwera usunie go.</p>
+          <div class="btn-row"><button class="btn danger" id="do-leave-del">Usuń i wyjdź</button><button class="btn" id="cancel-leave">Anuluj</button></div>`);
+        $("#do-leave-del").onclick = async () => { closeModal(); await deleteServer(server); };
+        $("#cancel-leave").onclick = closeModal;
+        return;
+      }
+      const opts = others.map((m) => {
+        const p = state.cache[m.id];
+        return `<option value="${escapeHtml(m.id)}">${escapeHtml(p?.username || m.id)}</option>`;
+      }).join("");
+      openModal("Przekaż serwer", `<p>Najpierw wskaż nowego właściciela, potem możesz wyjść.</p>
+        <label>Nowy właściciel<select id="xfer-uid">${opts}</select></label>
+        <div class="btn-row"><button class="btn primary" id="do-xfer">Przekaż i wyjdź</button><button class="btn" id="cancel-xfer">Anuluj</button></div>`);
+      $("#do-xfer").onclick = async () => {
+        const nid = $("#xfer-uid").value;
+        try {
+          const ref = db.collection("servers").doc(server.id);
+          await ref.update({ ownerId: nid });
+          await ref.collection("members").doc(nid).set({ role: "owner" }, { merge: true });
+          await finishLeave(server);
+          closeModal();
+        } catch (e) { toast(firestoreError(e, "Nie udało się przekazać serwera.")); }
+      };
+      $("#cancel-xfer").onclick = closeModal;
+      return;
+    }
+    openModal("Opuść serwer", `<p>Opuścić <strong>${escapeHtml(server.name || "")}</strong>?</p>
+      <div class="btn-row"><button class="btn danger" id="do-leave">Opuść</button><button class="btn" id="cancel-leave">Anuluj</button></div>`);
+    $("#do-leave").onclick = async () => { closeModal(); await finishLeave(server); };
+    $("#cancel-leave").onclick = closeModal;
+  }
+
+  async function finishLeave(server) {
+    const me = auth.currentUser.uid;
+    try {
+      await db.collection("servers").doc(server.id).collection("members").doc(me).delete();
+      await db.collection("users").doc(me).set({ serverIds: firebase.firestore.FieldValue.arrayRemove(server.id) }, { merge: true });
+      if (Auth.profile()?.serverIds) {
+        Auth.profile().serverIds = Auth.profile().serverIds.filter((id) => id !== server.id);
+      }
+      state.servers = state.servers.filter((s) => s.id !== server.id);
+      toast("Opuszczono serwer");
+      goHome();
+      renderRail();
+    } catch (e) { toast(firestoreError(e, "Nie udało się opuścić serwera.")); }
   }
 
   async function openChannel(id) {
@@ -251,7 +499,7 @@
     sideServer(server);
     renderRail();
     if (!voice) {
-      listen(db.collection("messages").where("channelId", "==", id).orderBy("createdAt", "asc").limit(200));
+      listenMessages("channelId", id);
     } else {
       stopMsg();
       $("#voice-grid").innerHTML = emptyState("Kanał głosowy", "Dołącz, aby rozmawiać.");
@@ -261,21 +509,69 @@
           const snap = await db.collection("callRooms").doc(room).get();
           await Voice.join(room, auth.currentUser.uid, snap.data()?.members || []);
           $("#voice-panel").classList.remove("hidden");
-          renderVoiceGrid([auth.currentUser.uid, ...(snap.data()?.members || [])]);
+          bindVoiceControls();
+          renderVoiceFromState(Voice.getState());
           toast("Dołączono do rozmowy");
-        } catch (e) { toast(friendlyError(e, "Nie udało się dołączyć do rozmowy.")); }
+        } catch (e) { toast(firestoreError(e, "Nie udało się dołączyć do rozmowy.")); }
       };
     }
   }
 
-  async function renderVoiceGrid(uids) {
-    const unique = [...new Set(uids.filter(Boolean))];
+  async function renderVoiceFromState(vs) {
+    vs = vs || (Voice.getState && Voice.getState()) || {};
+    const unique = [...new Set((vs.members || []).filter(Boolean))];
     await Promise.all(unique.map(getProfile));
-    $("#voice-grid").innerHTML = unique.map((id) => {
-      const p = state.cache[id] || Auth.profile();
-      return `<div class="voice-tile"><img src="${escapeHtml(avatarUrl(p))}" alt=""/><div class="name">${escapeHtml(p?.username || "Użytkownik")}</div></div>`;
-    }).join("");
+    const speaking = new Set(vs.speaking || []);
+    const videos = vs.videos || {};
+    const grid = $("#voice-grid");
+    if (!grid) return;
+    grid.innerHTML = unique.map((id) => {
+      const p = state.cache[id] || (id === auth.currentUser?.uid ? Auth.profile() : null);
+      const vid = videos[id];
+      const speak = speaking.has(id) ? " speaking" : "";
+      const media = vid
+        ? `<video class="voice-video" data-vid="${escapeHtml(id)}" autoplay playsinline muted="${id === auth.currentUser?.uid ? "true" : "false"}"></video>`
+        : `<img src="${escapeHtml(avatarUrl(p))}" alt=""/>`;
+      return `<div class="voice-tile${speak}" data-uid="${escapeHtml(id)}">${media}<div class="name">${escapeHtml(p?.username || "Użytkownik")}${id === auth.currentUser?.uid ? " (ty)" : ""}</div></div>`;
+    }).join("") || emptyState("Kanał głosowy", "Dołącz, aby rozmawiać.");
+    unique.forEach((id) => {
+      const el = grid.querySelector(`video[data-vid="${CSS.escape(id)}"]`);
+      if (el && videos[id] && el.srcObject !== videos[id]) el.srcObject = videos[id];
+      if (el) {
+        el.muted = id === auth.currentUser?.uid;
+        el.onclick = () => openShareStage(videos[id]);
+      }
+    });
+    const shareBtn = $("#btn-share");
+    if (shareBtn) {
+      const ok = Voice.canShare();
+      shareBtn.classList.toggle("hidden", !ok);
+      shareBtn.innerHTML = `${svgIcon(vs.sharing ? "screenOff" : "screen")} ${vs.sharing ? "Zatrzymaj udostępnianie" : "Udostępnij ekran"}`;
+    }
+    $("#btn-mute").innerHTML = `${svgIcon(vs.muted ? "micOff" : "mic")} ${vs.muted ? "Włącz mikrofon" : "Wycisz"}`;
   }
+
+  function bindVoiceControls() {
+    Voice.setHandler((vs) => renderVoiceFromState(vs));
+    const share = $("#btn-share");
+    if (share && !share._bound) {
+      share._bound = true;
+      share.onclick = async () => {
+        try { await Voice.toggleShare(); }
+        catch (e) { toast(friendlyError(e, "Nie udało się udostępnić ekranu.")); }
+      };
+    }
+  }
+
+  function openShareStage(stream) {
+    const stage = $("#share-stage");
+    const video = $("#share-video");
+    if (!stage || !video || !stream) return;
+    video.srcObject = stream;
+    stage.classList.remove("hidden");
+    try { stage.requestFullscreen?.(); } catch (_) {}
+  }
+
 
   async function openServer(id) {
     state.view = "server";
@@ -299,8 +595,9 @@
       await Promise.all(state.members.map((m) => getProfile(m.id)));
       $("#members-list").innerHTML = state.members.map((m) => {
         const p = state.cache[m.id];
-        return `<div class="member-row"><img src="${escapeHtml(avatarUrl(p))}" alt=""/><span>${escapeHtml(p?.username || m.id)}</span><span class="role">${escapeHtml(m.role || "")}</span></div>`;
+        return `<button type="button" class="member-row" data-profile="${escapeHtml(m.id)}"><img src="${escapeHtml(avatarUrl(p))}" alt=""/><span>${escapeHtml(p?.username || m.id)}</span><span class="role">${escapeHtml(m.role || "")}</span></button>`;
       }).join("") || `<div class="muted" style="padding:.6rem">Brak członków</div>`;
+      $$("#members-list [data-profile]").forEach((b) => (b.onclick = () => openProfile(b.dataset.profile)));
     } catch (e) {
       console.warn(e);
     }
@@ -340,11 +637,12 @@
       try {
         await Voice.join("dm_" + id, auth.currentUser.uid, dm.members);
         $("#voice-panel").classList.remove("hidden");
-        await renderVoiceGrid(dm.members);
+        bindVoiceControls();
+        renderVoiceFromState(Voice.getState());
         toast("Rozmowa głosowa");
-      } catch (e) { toast(friendlyError(e, "Nie udało się rozpocząć rozmowy.")); }
+      } catch (e) { toast(firestoreError(e, "Nie udało się rozpocząć rozmowy.")); }
     };
-    listen(db.collection("messages").where("dmId", "==", id).orderBy("createdAt", "asc").limit(200));
+    listenMessages("dmId", id);
   }
 
   async function loadFriends() {
@@ -513,42 +811,92 @@
   async function sendMessage(e) {
     e?.preventDefault();
     const input = $("#message-input");
+    const btn = $(".btn-send") || $("#composer button[type=submit]");
     const text = input.value.trim();
     if (!text) return;
     if (text.length > 4000) return toast("Wiadomość jest za długa.");
+    if (!state.channelId && !state.dmId) return toast("Wybierz rozmowę, aby wysłać wiadomość.");
     const payload = {
       text,
       authorId: auth.currentUser.uid,
       createdAt: firebase.firestore.FieldValue.serverTimestamp(),
     };
+    const key = state.dmId ? "dmId:" + state.dmId : "channelId:" + state.channelId;
     if (state.channelId && state.view === "server") {
       payload.channelId = state.channelId;
       payload.serverId = state.serverId;
     } else if (state.dmId) payload.dmId = state.dmId;
     else return;
+    const temp = { id: "local_" + Date.now(), text, authorId: payload.authorId, createdAt: new Date(), pending: true, paintKey: key };
+    state.pendingMsgs = (state.pendingMsgs || []).concat(temp);
+    const current = mergeLocal(state.liveMsgs || [], key);
+    paintMsgs(current, key);
+    input.value = "";
+    input.style.height = "auto";
+    if (btn) btn.disabled = true;
     try {
       await db.collection("messages").add(payload);
-      input.value = "";
-      input.style.height = "auto";
       if (state.tts) speak(text);
     } catch (err) {
-      toast(friendlyError(err, "Nie udało się wysłać wiadomości."));
+      state.pendingMsgs = (state.pendingMsgs || []).filter((m) => m.id !== temp.id);
+      paintMsgs(mergeLocal(state.liveMsgs || [], key), key);
+      input.value = text;
+      toast(firestoreError(err, "Nie udało się wysłać wiadomości."));
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
-  function openSettings() {
+  function openSettings(tab) {
+    if (typeof tab !== "string") tab = "profile";
     const p = Auth.profile() || {};
+    const theme = document.documentElement.getAttribute("data-theme") || "dark";
     openModal("Ustawienia", `
-      <div class="profile-banner" id="set-banner-preview"></div>
-      <div class="profile-row"><img id="set-pfp-preview" src="${escapeHtml(avatarUrl(p))}" alt=""/><div><strong>${escapeHtml(p.username || "")}</strong><div class="muted">${escapeHtml(p.email || "")}</div></div></div>
-      <label>O sobie<textarea id="set-bio" maxlength="160">${escapeHtml(p.bio || "")}</textarea></label>
-      <label>Zdjęcie profilowe<input type="file" id="set-pfp" accept="image/jpeg,image/png,image/webp,image/gif"/></label>
-      <label>Banner<input type="file" id="set-banner" accept="image/jpeg,image/png,image/webp,image/gif"/></label>
-      <button class="btn primary" id="save-profile">Zapisz profil</button>
-      ${p.hasPassword ? `<p class="muted">Hasło jest ustawione.</p>` : `<label>Nowe hasło<input type="password" id="set-pass" placeholder="Min. 8 znaków" minlength="8"/></label><button class="btn" id="btn-set-pass">Ustaw hasło</button>`}
-      ${(p.providers || []).includes("google.com") ? `<p class="muted">Konto Google jest połączone.</p>` : `<button class="btn" id="btn-link-google">Połącz konto Google</button>`}`);
+      <div class="set-tabs" role="tablist">
+        <button type="button" class="set-tab ${tab !== "account" && tab !== "appearance" ? "active" : ""}" data-settab="profile">Profil</button>
+        <button type="button" class="set-tab ${tab === "account" ? "active" : ""}" data-settab="account">Konto</button>
+        <button type="button" class="set-tab ${tab === "appearance" ? "active" : ""}" data-settab="appearance">Wygląd</button>
+      </div>
+      <div class="set-panel" data-setpanel="profile">
+        <div class="profile-banner set-upload" id="set-banner-preview" title="Zmień banner">
+          <span class="set-upload-hint">${svgIcon("image")} Banner</span>
+        </div>
+        <div class="profile-row">
+          <button type="button" class="set-avatar-btn" id="set-pfp-btn" title="Zmień zdjęcie">
+            <img id="set-pfp-preview" src="${escapeHtml(avatarUrl(p))}" alt=""/>
+          </button>
+          <div><strong>${escapeHtml(p.username || "")}</strong></div>
+        </div>
+        <label>O sobie<textarea id="set-bio" maxlength="160">${escapeHtml(p.bio || "")}</textarea></label>
+        <div class="hint" id="bio-count">0/160</div>
+        <input type="file" id="set-pfp" class="hidden" accept="image/jpeg,image/png,image/webp,image/gif"/>
+        <input type="file" id="set-banner" class="hidden" accept="image/jpeg,image/png,image/webp,image/gif"/>
+        <button class="btn primary" id="save-profile">Zapisz profil</button>
+      </div>
+      <div class="set-panel hidden" data-setpanel="account">
+        ${p.hasPassword ? `<p class="muted">Hasło jest ustawione.</p>` : `<label>Nowe hasło<input type="password" id="set-pass" placeholder="Min. 8 znaków" minlength="8"/></label><button class="btn" id="btn-set-pass">Ustaw hasło</button>`}
+        ${(p.providers || []).includes("google.com") ? `<p class="muted">Konto Google jest połączone.</p>` : `<button class="btn" id="btn-link-google">Połącz konto Google</button>`}
+      </div>
+      <div class="set-panel hidden" data-setpanel="appearance">
+        <p class="muted">Motyw interfejsu</p>
+        <div class="theme-picks">
+          <button type="button" class="btn ${theme === "dark" ? "primary" : ""}" id="pick-dark">${svgIcon("moon")} Ciemny</button>
+          <button type="button" class="btn ${theme === "light" ? "primary" : ""}" id="pick-light">${svgIcon("sun")} Jasny</button>
+        </div>
+      </div>`);
+    const showTab = (name) => {
+      $$(".set-tab").forEach((b) => b.classList.toggle("active", b.dataset.settab === name));
+      $$(".set-panel").forEach((p) => p.classList.toggle("hidden", p.dataset.setpanel !== name));
+    };
+    $$(".set-tab").forEach((b) => (b.onclick = () => showTab(b.dataset.settab)));
+    if (tab) showTab(tab);
     const ban = $("#set-banner-preview");
     if (p.banner) ban.style.backgroundImage = `url("${String(p.banner).replace(/"/g, "")}")`;
+    const count = () => { const n = ($("#set-bio").value || "").length; $("#bio-count").textContent = n + "/160"; };
+    count();
+    $("#set-bio").addEventListener("input", count);
+    $("#set-pfp-btn").onclick = () => $("#set-pfp").click();
+    ban.onclick = () => $("#set-banner").click();
     $("#set-pfp").onchange = () => {
       const f = $("#set-pfp").files[0];
       if (f) $("#set-pfp-preview").src = URL.createObjectURL(f);
@@ -560,6 +908,7 @@
     $("#save-profile").onclick = async () => {
       const btn = $("#save-profile");
       btn.disabled = true;
+      btn.textContent = "Zapisywanie…";
       try {
         const updates = { bio: $("#set-bio").value.slice(0, 160) };
         if ($("#set-pfp").files[0]) updates.pfp = await uploadUserImage(auth.currentUser.uid, "pfp", $("#set-pfp").files[0]);
@@ -568,21 +917,45 @@
         await Auth.refreshProfile();
         state.cache[auth.currentUser.uid] = Auth.profile();
         renderUserBar();
-        closeModal();
+        btn.textContent = "Zapisano";
+        setTimeout(() => closeModal(), 500);
         toast("Profil zapisany");
       } catch (e) {
-        toast(friendlyError(e, "Nie udało się zapisać profilu."));
+        toast(firestoreError(e, "Nie udało się zapisać profilu."));
         btn.disabled = false;
+        btn.textContent = "Zapisz profil";
       }
     };
     if ($("#btn-set-pass")) $("#btn-set-pass").onclick = async () => {
       try { await Auth.setPassword($("#set-pass").value); toast("Hasło ustawione"); closeModal(); }
-      catch (e) { toast(friendlyError(e, "Nie udało się ustawić hasła.")); }
+      catch (e) { toast(firestoreError(e, "Nie udało się ustawić hasła.")); }
     };
     if ($("#btn-link-google")) $("#btn-link-google").onclick = async () => {
       try { await Auth.linkGoogle(); toast("Połączono konto Google"); closeModal(); }
       catch (e) { toast(friendlyError(e, "Nie udało się połączyć konta Google.")); }
     };
+    $("#pick-dark") && ($("#pick-dark").onclick = () => { setTheme("dark"); openSettings("appearance"); });
+    $("#pick-light") && ($("#pick-light").onclick = () => { setTheme("light"); openSettings("appearance"); });
+  }
+
+  async function openProfile(uid, isSelf) {
+    if (!uid) return;
+    const p = await getProfile(uid, true);
+    if (!p) return toast("Nie znaleziono profilu.");
+    const mine = uid === auth.currentUser?.uid || isSelf;
+    openModal(p.username || "Profil", `
+      <div class="profile-banner" id="prof-banner"></div>
+      <div class="profile-row">
+        <img src="${escapeHtml(avatarUrl(p))}" alt=""/>
+        <div><strong>${escapeHtml(p.username || "Użytkownik")}</strong></div>
+      </div>
+      <p class="bio-text">${p.bio ? escapeHtml(p.bio) : "<span class='muted'>Brak opisu</span>"}</p>
+      ${mine ? `<button class="btn" id="prof-edit">Edytuj profil</button>` : `<button class="btn primary" id="prof-dm">${svgIcon("message")} Wyślij wiadomość</button>`}
+    `);
+    const ban = $("#prof-banner");
+    if (p.banner) ban.style.backgroundImage = `url("${String(p.banner).replace(/"/g, "")}")`;
+    if ($("#prof-edit")) $("#prof-edit").onclick = () => openSettings("profile");
+    if ($("#prof-dm")) $("#prof-dm").onclick = async () => { closeModal(); await startDm(uid); };
   }
 
   async function openAdmin() {
@@ -781,6 +1154,7 @@
   $("#btn-leave-call").onclick = async () => {
     await Voice.leave();
     $("#voice-panel").classList.add("hidden");
+    $("#share-stage")?.classList.add("hidden");
   };
   $("#modal-close").onclick = closeModal;
   $("#modal-root").addEventListener("click", (e) => { if (e.target.id === "modal-root") closeModal(); });
@@ -802,6 +1176,16 @@
 
   initTheme();
   bindStaticIcons();
+  Voice.setHandler((vs) => { if (Voice.currentRoom()) renderVoiceFromState(vs); });
+  const shareClose = $("#btn-share-close");
+  if (shareClose) shareClose.onclick = () => {
+    $("#share-stage")?.classList.add("hidden");
+    try { document.exitFullscreen?.(); } catch (_) {}
+  };
+  $("#share-stage")?.addEventListener("click", (e) => {
+    if (e.target.id === "share-stage") { $("#share-stage").classList.add("hidden"); try { document.exitFullscreen?.(); } catch (_) {} }
+  });
+
 
   auth.onAuthStateChanged(async (user) => {
     if (!user) {
