@@ -136,9 +136,16 @@ service cloud.firestore {
     }
 
     match /callSignals/{roomId}/signals/{id} {
-      allow read: if signedIn() && resource.data.to == request.auth.uid;
+      allow read: if signedIn() && (resource.data.to == request.auth.uid || resource.data.from == request.auth.uid);
       allow create: if signedIn() && request.resource.data.from == request.auth.uid;
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if signedIn() && (resource.data.from == request.auth.uid || resource.data.to == request.auth.uid);
+    }
+
+    match /callInvites/{uid} {
+      allow read: if isSelf(uid);
+      allow create, update: if signedIn() && request.resource.data.from == request.auth.uid;
+      allow delete: if isSelf(uid) || (signedIn() && resource.data.from == request.auth.uid);
     }
   }
 }

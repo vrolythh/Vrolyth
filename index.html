@@ -109,6 +109,7 @@
         <div class="main-actions" id="main-actions"></div>
         <button type="button" class="icon-btn hidden" id="btn-members" title="Członkowie" aria-label="Członkowie"></button>
       </header>
+      <div id="dm-call-bar" class="dm-call-bar hidden"></div>
       <div class="messages" id="messages"></div>
       <form class="composer" id="composer" hidden>
         <button type="button" class="icon-btn" id="btn-tts-toggle" title="Czytaj wysyłane wiadomości" aria-label="Czytaj wysyłane wiadomości"></button>
@@ -120,8 +121,10 @@
         <div class="voice-controls">
           <button type="button" class="btn" id="btn-mute">Mikrofon</button>
           <button type="button" class="btn hidden" id="btn-share">Udostępnij ekran</button>
+          <button type="button" class="icon-btn" id="btn-call-diag" title="Diagnostyka połączenia" aria-label="Diagnostyka połączenia"></button>
           <button type="button" class="btn danger" id="btn-leave-call">Zakończ</button>
         </div>
+        <div id="call-diag" class="call-diag hidden"></div>
       </div>
     <div id="share-stage" class="share-stage hidden">
       <video id="share-video" autoplay playsinline></video>
@@ -148,15 +151,26 @@
       <div class="modal-body" id="modal-body"></div>
     </div>
   </div>
+  <div id="incoming-call" class="incoming-call hidden" role="dialog" aria-live="assertive">
+    <div class="incoming-card">
+      <p class="incoming-label">Połączenie przychodzące</p>
+      <h2 id="incoming-name">Ktoś</h2>
+      <div class="btn-row">
+        <button type="button" class="btn primary" id="btn-accept-call">Dołącz</button>
+        <button type="button" class="btn danger" id="btn-decline-call">Odrzuć</button>
+      </div>
+    </div>
+  </div>
+  <audio id="ring-audio" src="assets/music1.mp3" loop preload="auto"></audio>
   <div id="toast" class="toast hidden" role="status"></div>
 
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-  <script src="js/firebase-config.js?v=5"></script>
-  <script src="js/utils.js?v=5"></script>
-  <script src="js/auth.js?v=5"></script>
-  <script src="js/voice.js?v=5"></script>
-  <script src="js/app.js?v=5"></script>
+  <script src="js/firebase-config.js?v=6"></script>
+  <script src="js/utils.js?v=6"></script>
+  <script src="js/auth.js?v=6"></script>
+  <script src="js/voice.js?v=6"></script>
+  <script src="js/app.js?v=6"></script>
 </body>
 </html>

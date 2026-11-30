@@ -286,6 +286,7 @@ function bindStaticIcons() {
     ["#modal-close", "close"],
     ["#btn-tts-toggle", "speaker"],
     [".btn-send", "send"],
+    ["#btn-call-diag", "phone"],
   ];
   for (const [sel, name] of map) {
     const el = $(sel);

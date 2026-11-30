@@ -17,6 +17,10 @@
     paintIds: [],
     paintKey: null,
     liveMsgs: [],
+    unsubInvite: null,
+    unsubDmCall: null,
+    dmAutoLeave: null,
+    incomingInvite: null,
   };
 
   const show = (id) => ["boot", "auth-screen", "username-gate", "app"].forEach((x) => {
@@ -65,6 +69,208 @@
     } else {
       $("#members-panel")?.classList.add("hidden");
     }
+  }
+
+  function callRoomId(kind, id) {
+    return kind === "dm" ? `voice_dm_${id}` : `voice_${id}`;
+  }
+
+  function ringMs() { return Number(window.__DM_RING_MS) > 0 ? Number(window.__DM_RING_MS) : 30000; }
+  function callTimeoutMs() { return Number(window.__DM_CALL_TIMEOUT_MS) > 0 ? Number(window.__DM_CALL_TIMEOUT_MS) : 180000; }
+
+  function unlockMedia() {
+    if (unlockMedia.done) return;
+    unlockMedia.done = true;
+    try { Voice.unlockAudio && Voice.unlockAudio(); } catch (_) {}
+    const a = $("#ring-audio");
+    if (!a) return;
+    const prev = a.volume;
+    a.volume = 0;
+    const p = a.play();
+    if (p && p.then) p.then(() => { a.pause(); a.currentTime = 0; a.volume = prev || 1; }).catch(() => { a.volume = prev || 1; });
+  }
+
+  function stopRingtone() {
+    clearTimeout(stopRingtone._t);
+    const a = $("#ring-audio");
+    if (!a) return;
+    try { a.pause(); a.currentTime = 0; } catch (_) {}
+  }
+
+  function startRingtone(ms) {
+    stopRingtone();
+    const a = $("#ring-audio");
+    if (a) {
+      a.loop = true;
+      a.volume = 1;
+      const play = a.play();
+      if (play && play.catch) play.catch(() => {});
+    }
+    stopRingtone._t = setTimeout(() => { stopRingtone(); hideIncomingBanner(true); }, ms);
+  }
+
+  function hideIncomingBanner(timeoutOnly) {
+    const el = $("#incoming-call");
+    if (el) el.classList.add("hidden");
+    if (!timeoutOnly) stopRingtone();
+    if (!timeoutOnly) state.incomingInvite = null;
+  }
+
+  function showIncomingBanner(inv) {
+    state.incomingInvite = inv;
+    const el = $("#incoming-call");
+    if (!el) return;
+    $("#incoming-name").textContent = inv.fromName || "Ktoś";
+    el.classList.remove("hidden");
+    const left = Math.max(0, (inv.ringingUntil || Date.now()) - Date.now());
+    startRingtone(left || ringMs());
+  }
+
+  async function joinVoiceCall(room) {
+    unlockMedia();
+    const snap = await db.collection("callRooms").doc(room).get();
+    await Voice.join(room, auth.currentUser.uid, snap.data()?.members || []);
+    $("#voice-panel").classList.remove("hidden");
+    bindVoiceControls();
+    renderVoiceFromState(Voice.getState());
+  }
+
+  async function startDmCall(dm) {
+    const me = auth.currentUser.uid;
+    const other = (dm.members || []).find((x) => x !== me);
+    const room = callRoomId("dm", dm.id);
+    const now = Date.now();
+    await db.collection("callRooms").doc(room).set({
+      kind: "dm",
+      dmId: dm.id,
+      startedBy: me,
+      startedAt: now,
+      ringingUntil: now + ringMs(),
+      members: firebase.firestore.FieldValue.arrayUnion(me),
+      seen: { [me]: now },
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+    }, { merge: true });
+    if (other) {
+      try {
+        await db.collection("callInvites").doc(other).set({
+          from: me,
+          fromName: Auth.profile()?.username || "",
+          dmId: dm.id,
+          room,
+          startedAt: now,
+          ringingUntil: now + ringMs(),
+        });
+      } catch (e) { console.warn(e); }
+    }
+    await joinVoiceCall(room);
+    clearTimeout(state.dmAutoLeave);
+    state.dmAutoLeave = setTimeout(async () => {
+      if (Voice.currentRoom() !== room) return;
+      const st = Voice.getState() || {};
+      const others = (st.members || []).filter((id) => id !== me);
+      if (!others.length) {
+        await hangupDmCall(dm, room);
+        toast("Nikt nie dołączył. Zakończono rozmowę.");
+      }
+    }, callTimeoutMs());
+  }
+
+  async function hangupDmCall(dm, room) {
+    const me = auth.currentUser.uid;
+    clearTimeout(state.dmAutoLeave);
+    state.dmAutoLeave = null;
+    stopRingtone();
+    hideIncomingBanner();
+    try { await Voice.leave(); } catch (_) {}
+    $("#voice-panel")?.classList.add("hidden");
+    $("#share-stage")?.classList.add("hidden");
+    const rid = room || (dm && callRoomId("dm", dm.id));
+    const other = dm && (dm.members || []).find((x) => x !== me);
+    try {
+      if (other) await db.collection("callInvites").doc(other).delete();
+    } catch (_) {}
+    try { await db.collection("callInvites").doc(me).delete(); } catch (_) {}
+    if (rid) {
+      try {
+        const snap = await db.collection("callRooms").doc(rid).get();
+        const left = (snap.data()?.members || []).filter((x) => x !== me);
+        if (!left.length) await db.collection("callRooms").doc(rid).delete();
+      } catch (_) {}
+    }
+  }
+
+  async function acceptIncoming() {
+    const inv = state.incomingInvite;
+    hideIncomingBanner();
+    stopRingtone();
+    if (!inv) return;
+    try { await db.collection("callInvites").doc(auth.currentUser.uid).delete(); } catch (_) {}
+    if (inv.dmId && state.dmId !== inv.dmId) {
+      try { await openDm(inv.dmId); } catch (_) {}
+    }
+    try {
+      await joinVoiceCall(inv.room);
+      toast("Dołączono do rozmowy");
+    } catch (e) { toast(firestoreError(e, "Nie udało się dołączyć do rozmowy.")); }
+  }
+
+  async function declineIncoming() {
+    const inv = state.incomingInvite;
+    hideIncomingBanner();
+    stopRingtone();
+    try { await db.collection("callInvites").doc(auth.currentUser.uid).delete(); } catch (_) {}
+    void inv;
+  }
+
+  function startInviteListener() {
+    if (state.unsubInvite) { try { state.unsubInvite(); } catch (_) {} }
+    const me = auth.currentUser?.uid;
+    if (!me) return;
+    state.unsubInvite = db.collection("callInvites").doc(me).onSnapshot((snap) => {
+      if (!snap.exists) { hideIncomingBanner(); stopRingtone(); return; }
+      const inv = { id: snap.id, ...snap.data() };
+      if (Voice.currentRoom() && Voice.currentRoom() === inv.room) return;
+      const until = Number(inv.ringingUntil) || (Number(inv.startedAt) + ringMs());
+      if (Date.now() > until) { hideIncomingBanner(); stopRingtone(); return; }
+      showIncomingBanner({ ...inv, ringingUntil: until });
+    }, (err) => console.warn(err));
+  }
+
+  function listenDmCallPresence(dmId) {
+    if (state.unsubDmCall) { try { state.unsubDmCall(); } catch (_) {} state.unsubDmCall = null; }
+    const room = callRoomId("dm", dmId);
+    const bar = $("#dm-call-bar");
+    state.unsubDmCall = db.collection("callRooms").doc(room).onSnapshot((snap) => {
+      const data = snap.exists ? snap.data() : null;
+      const me = auth.currentUser?.uid;
+      const members = data?.members || [];
+      const others = members.filter((id) => id !== me);
+      const inThis = Voice.currentRoom() === room;
+      if (!bar) return;
+      if (others.length && !inThis) {
+        bar.classList.remove("hidden");
+        bar.innerHTML = `<span class="call-dot"></span> <strong>W rozmowie</strong><span class="muted">Dołącz do rozmowy głosowej.</span><button type="button" class="btn primary" id="btn-join-active-call">Dołącz</button>`;
+        const b = $("#btn-join-active-call");
+        if (b) b.onclick = async () => {
+          try { await joinVoiceCall(room); toast("Dołączono do rozmowy"); }
+          catch (e) { toast(firestoreError(e, "Nie udało się dołączyć.")); }
+        };
+      } else if (inThis && others.length) {
+        bar.classList.remove("hidden");
+        bar.innerHTML = `<span class="call-dot"></span> <strong>W rozmowie</strong>`;
+      } else if (inThis && !others.length) {
+        bar.classList.remove("hidden");
+        bar.innerHTML = `<span class="call-dot"></span> <strong>Dzwonienie…</strong><span class="muted">Oczekiwanie na drugą osobę.</span>`;
+      } else {
+        bar.classList.add("hidden");
+        bar.innerHTML = "";
+      }
+    }, (err) => console.warn(err));
+  }
+
+  function stopDmCallPresence() {
+    if (state.unsubDmCall) { try { state.unsubDmCall(); } catch (_) {} state.unsubDmCall = null; }
+    $("#dm-call-bar")?.classList.add("hidden");
   }
 
   async function getProfile(uid, force = false) {
@@ -505,12 +711,7 @@
       $("#voice-grid").innerHTML = emptyState("Kanał głosowy", "Dołącz, aby rozmawiać.");
       $("#btn-join-voice").onclick = async () => {
         try {
-          const room = `voice_${id}`;
-          const snap = await db.collection("callRooms").doc(room).get();
-          await Voice.join(room, auth.currentUser.uid, snap.data()?.members || []);
-          $("#voice-panel").classList.remove("hidden");
-          bindVoiceControls();
-          renderVoiceFromState(Voice.getState());
+          await joinVoiceCall(callRoomId("server", id));
           toast("Dołączono do rozmowy");
         } catch (e) { toast(firestoreError(e, "Nie udało się dołączyć do rozmowy.")); }
       };
@@ -525,30 +726,58 @@
     const videos = vs.videos || {};
     const grid = $("#voice-grid");
     if (!grid) return;
-    grid.innerHTML = unique.map((id) => {
-      const p = state.cache[id] || (id === auth.currentUser?.uid ? Auth.profile() : null);
-      const vid = videos[id];
-      const speak = speaking.has(id) ? " speaking" : "";
-      const media = vid
-        ? `<video class="voice-video" data-vid="${escapeHtml(id)}" autoplay playsinline muted="${id === auth.currentUser?.uid ? "true" : "false"}"></video>`
-        : `<img src="${escapeHtml(avatarUrl(p))}" alt=""/>`;
-      return `<div class="voice-tile${speak}" data-uid="${escapeHtml(id)}">${media}<div class="name">${escapeHtml(p?.username || "Użytkownik")}${id === auth.currentUser?.uid ? " (ty)" : ""}</div></div>`;
-    }).join("") || emptyState("Kanał głosowy", "Dołącz, aby rozmawiać.");
+    const existing = new Set();
     unique.forEach((id) => {
-      const el = grid.querySelector(`video[data-vid="${CSS.escape(id)}"]`);
-      if (el && videos[id] && el.srcObject !== videos[id]) el.srcObject = videos[id];
-      if (el) {
-        el.muted = id === auth.currentUser?.uid;
-        el.onclick = () => openShareStage(videos[id]);
+      existing.add(id);
+      let tile = grid.querySelector(`.voice-tile[data-uid="${CSS.escape(id)}"]`);
+      const p = state.cache[id] || (id === auth.currentUser?.uid ? Auth.profile() : null);
+      const name = `${p?.username || "Użytkownik"}${id === auth.currentUser?.uid ? " (ty)" : ""}`;
+      if (!tile) {
+        tile = document.createElement("div");
+        tile.className = "voice-tile";
+        tile.dataset.uid = id;
+        tile.innerHTML = `<img class="voice-avatar" alt=""/><video class="voice-video hidden" playsinline autoplay muted></video><div class="name"></div>`;
+        const empty = grid.querySelector(".empty");
+        if (empty) empty.remove();
+        grid.appendChild(tile);
+      }
+      tile.classList.toggle("speaking", speaking.has(id));
+      const img = tile.querySelector(".voice-avatar");
+      const vid = tile.querySelector("video");
+      const label = tile.querySelector(".name");
+      if (label) label.textContent = name;
+      if (img && img.src !== avatarUrl(p)) img.src = avatarUrl(p);
+      if (videos[id]) {
+        img?.classList.add("hidden");
+        vid.classList.remove("hidden");
+        vid.setAttribute("playsinline", "");
+        vid.setAttribute("autoplay", "");
+        vid.muted = true;
+        vid.playsInline = true;
+        if (vid.srcObject !== videos[id]) vid.srcObject = videos[id];
+        vid.play?.().catch(() => {});
+        vid.onclick = () => openShareStage(videos[id]);
+      } else {
+        vid.classList.add("hidden");
+        if (vid.srcObject) vid.srcObject = null;
+        img?.classList.remove("hidden");
       }
     });
+    [...grid.querySelectorAll(".voice-tile")].forEach((tile) => {
+      if (!existing.has(tile.dataset.uid)) tile.remove();
+    });
+    if (!unique.length && !grid.querySelector(".empty")) {
+      grid.innerHTML = emptyState("Kanał głosowy", "Dołącz, aby rozmawiać.");
+    }
     const shareBtn = $("#btn-share");
     if (shareBtn) {
       const ok = Voice.canShare();
       shareBtn.classList.toggle("hidden", !ok);
       shareBtn.innerHTML = `${svgIcon(vs.sharing ? "screenOff" : "screen")} ${vs.sharing ? "Zatrzymaj udostępnianie" : "Udostępnij ekran"}`;
     }
-    $("#btn-mute").innerHTML = `${svgIcon(vs.muted ? "micOff" : "mic")} ${vs.muted ? "Włącz mikrofon" : "Wycisz"}`;
+    const muteBtn = $("#btn-mute");
+    if (muteBtn) muteBtn.innerHTML = `${svgIcon(vs.muted ? "micOff" : "mic")} ${vs.muted ? "Włącz mikrofon" : "Wycisz"}`;
+    renderCallDiag();
   }
 
   function bindVoiceControls() {
@@ -561,7 +790,24 @@
         catch (e) { toast(friendlyError(e, "Nie udało się udostępnić ekranu.")); }
       };
     }
+    const diagBtn = $("#btn-call-diag");
+    if (diagBtn && !diagBtn._bound) {
+      diagBtn._bound = true;
+      diagBtn.onclick = () => $("#call-diag")?.classList.toggle("hidden");
+    }
   }
+
+  async function renderCallDiag() {
+    const box = $("#call-diag");
+    if (!box || box.classList.contains("hidden") || !Voice.getDiagnostics) return;
+    try {
+      const rows = await Voice.getDiagnostics();
+      box.innerHTML = rows.length ? rows.map((r) =>
+        `<div class="diag-row"><strong>${escapeHtml(r.id.slice(0, 8))}</strong> ${escapeHtml(r.connectionState)} · ICE ${escapeHtml(r.iceState)} · ${escapeHtml(r.localType)}→${escapeHtml(r.remoteType)} · audio ↓${r.audioIn} ↑${r.audioOut} · video ↓${r.videoIn}</div>`
+      ).join("") : `<div class="muted">Brak połączeń</div>`;
+    } catch (_) {}
+  }
+
 
   function openShareStage(stream) {
     const stage = $("#share-stage");
@@ -577,6 +823,7 @@
     state.view = "server";
     state.serverId = id;
     state.dmId = null;
+    stopDmCallPresence();
     const server = state.servers.find((s) => s.id === id);
     if (!server) return;
     stopCh();
@@ -633,13 +880,11 @@
     setHead(p?.username || "Rozmowa", "Wiadomość prywatna", `<button class="btn" id="btn-call">${svgIcon("phone")} Zadzwoń</button>`);
     sideHome();
     renderRail();
+    listenDmCallPresence(id);
     $("#btn-call").onclick = async () => {
       try {
-        await Voice.join("dm_" + id, auth.currentUser.uid, dm.members);
-        $("#voice-panel").classList.remove("hidden");
-        bindVoiceControls();
-        renderVoiceFromState(Voice.getState());
-        toast("Rozmowa głosowa");
+        await startDmCall(dm);
+        toast("Dzwonienie…");
       } catch (e) { toast(firestoreError(e, "Nie udało się rozpocząć rozmowy.")); }
     };
     listenMessages("dmId", id);
@@ -658,6 +903,7 @@
     state.serverId = null;
     state.channelId = null;
     state.dmId = null;
+    stopDmCallPresence();
     stopMsg();
     stopCh();
     $("#composer").hidden = true;
@@ -1024,6 +1270,11 @@
   async function teardown() {
     stopMsg();
     stopCh();
+    stopDmCallPresence();
+    if (state.unsubInvite) { try { state.unsubInvite(); } catch (_) {} state.unsubInvite = null; }
+    clearTimeout(state.dmAutoLeave);
+    stopRingtone();
+    hideIncomingBanner();
     closeModal();
     closeNav();
     closeMembers();
@@ -1048,6 +1299,7 @@
     state.dmId = null;
     stopMsg();
     stopCh();
+    stopDmCallPresence();
     $("#composer").hidden = true;
     $("#voice-panel").classList.add("hidden");
     $("#messages").classList.remove("hidden");
@@ -1084,6 +1336,7 @@
     show("app");
     bindStaticIcons();
     renderUserBar();
+    startInviteListener();
     try { await Promise.all([loadServers(), loadDms()]); }
     catch (e) { console.warn(e); }
     goHome();
@@ -1152,10 +1405,19 @@
     $("#btn-mute").innerHTML = `${svgIcon(m ? "micOff" : "mic")} ${m ? "Włącz mikrofon" : "Wycisz"}`;
   };
   $("#btn-leave-call").onclick = async () => {
-    await Voice.leave();
-    $("#voice-panel").classList.add("hidden");
-    $("#share-stage")?.classList.add("hidden");
+    const room = Voice.currentRoom();
+    const dm = state.dms.find((d) => callRoomId("dm", d.id) === room);
+    if (dm) await hangupDmCall(dm, room);
+    else {
+      try { await Voice.leave(); } catch (_) {}
+      $("#voice-panel").classList.add("hidden");
+      $("#share-stage")?.classList.add("hidden");
+    }
   };
+  $("#btn-accept-call") && ($("#btn-accept-call").onclick = acceptIncoming);
+  $("#btn-decline-call") && ($("#btn-decline-call").onclick = declineIncoming);
+  document.addEventListener("pointerdown", unlockMedia, { once: false, passive: true });
+  document.addEventListener("keydown", unlockMedia, { once: false });
   $("#modal-close").onclick = closeModal;
   $("#modal-root").addEventListener("click", (e) => { if (e.target.id === "modal-root") closeModal(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeModal(); closeNav(); closeMembers(); } });
@@ -1204,4 +1466,8 @@
       show("auth-screen");
     }
   });
+
+  if (typeof location !== "undefined" && new URLSearchParams(location.search).get("emu") === "1") {
+    window.__vrolythTest = { callRoomId, startDmCall, joinVoiceCall, hangupDmCall, acceptIncoming, declineIncoming, startDm };
+  }
 })();
